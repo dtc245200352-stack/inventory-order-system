@@ -1,0 +1,147 @@
+using System.Security.Cryptography;
+using System.Text;
+using Google.Protobuf;
+using Grpc.Core;
+using Microsoft.Data.Sqlite;
+using Stockflow.Contracts;
+
+namespace Stockflow.InventoryService;
+
+public sealed class InventoryStore
+{
+    private readonly string connectionString;
+    public InventoryStore(IConfiguration config)
+    {
+        var directory = Path.GetFullPath(config["DataDirectory"] ?? "data");
+        Directory.CreateDirectory(directory);
+        connectionString = new SqliteConnectionStringBuilder { DataSource = Path.Combine(directory, "inventory.db"), DefaultTimeout = 5 }.ToString();
+        using var db = Open();
+        using var command = db.CreateCommand();
+        command.CommandText = """
+          PRAGMA journal_mode=WAL;
+          CREATE TABLE IF NOT EXISTS Products(
+            Id TEXT PRIMARY KEY, Sku TEXT NOT NULL UNIQUE, Name TEXT NOT NULL,
+            PriceVnd INTEGER NOT NULL CHECK(PriceVnd>=0), Stock INTEGER NOT NULL CHECK(Stock>=0 AND Stock<=1000000000),
+            Version INTEGER NOT NULL DEFAULT 1 CHECK(Version>0));
+          CREATE TABLE IF NOT EXISTS Deductions(
+            OrderId TEXT PRIMARY KEY, RequestHash TEXT NOT NULL, ResultJson TEXT NOT NULL, CreatedAt INTEGER NOT NULL);
+          CREATE TABLE IF NOT EXISTS StockMovements(
+            Id TEXT PRIMARY KEY, ProductId TEXT NOT NULL REFERENCES Products(Id), Delta INTEGER NOT NULL,
+            OrderId TEXT, Reason TEXT NOT NULL, CreatedAt INTEGER NOT NULL);
+          CREATE INDEX IF NOT EXISTS IX_Movements_Product ON StockMovements(ProductId,CreatedAt);
+          PRAGMA user_version=1;
+          """;
+        command.ExecuteNonQuery();
+        if (config.GetValue<bool>("SeedDemo")) Seed();
+    }
+    private SqliteConnection Open() { var db = new SqliteConnection(connectionString); db.Open(); return db; }
+    private static SqliteCommand Command(SqliteConnection db, SqliteTransaction? tx, string sql, params (string, object)[] args)
+    {
+        var command = db.CreateCommand(); command.Transaction = tx; command.CommandText = sql;
+        foreach (var (key, value) in args) command.Parameters.AddWithValue(key, value);
+        return command;
+    }
+    private static Product Read(SqliteDataReader r) => new() { Id = r.GetString(0), Sku = r.GetString(1), Name = r.GetString(2), PriceVnd = r.GetInt64(3), Stock = r.GetInt32(4), Version = r.GetInt64(5) };
+    private static Product? Find(SqliteConnection db, SqliteTransaction? tx, string id)
+    {
+        using var command = Command(db, tx, "SELECT Id,Sku,Name,PriceVnd,Stock,Version FROM Products WHERE Id=$id", ("$id", id));
+        using var reader = command.ExecuteReader(); return reader.Read() ? Read(reader) : null;
+    }
+    public ProductList List()
+    {
+        using var db = Open(); using var command = Command(db, null, "SELECT Id,Sku,Name,PriceVnd,Stock,Version FROM Products ORDER BY Sku");
+        using var reader = command.ExecuteReader(); var result = new ProductList(); while (reader.Read()) result.Products.Add(Read(reader)); return result;
+    }
+    public Product Create(NewProduct request)
+    {
+        var sku = request.Sku.Trim().ToUpperInvariant(); var name = request.Name.Trim();
+        if (sku.Length is < 2 or > 40 || !sku.All(c => char.IsAsciiLetterOrDigit(c) || c == '-') || name.Length is < 2 or > 120 || request.PriceVnd is < 0 or > 1000000000000 || request.InitialStock is < 0 or > 1000000000)
+            throw Error(StatusCode.InvalidArgument, "Thông tin sản phẩm không hợp lệ.");
+        using var db = Open(); using var tx = db.BeginTransaction(deferred: false);
+        var id = Guid.NewGuid().ToString();
+        try
+        {
+            using var insert = Command(db, tx, "INSERT INTO Products(Id,Sku,Name,PriceVnd,Stock) VALUES($id,$sku,$name,$price,$stock)", ("$id", id), ("$sku", sku), ("$name", name), ("$price", request.PriceVnd), ("$stock", request.InitialStock));
+            insert.ExecuteNonQuery(); Movement(db, tx, id, request.InitialStock, null, "Initial stock");
+            var product = Find(db, tx, id)!; tx.Commit(); return product;
+        }
+        catch (SqliteException ex) when (ex.SqliteErrorCode == 19) { throw Error(StatusCode.AlreadyExists, "Mã SKU đã tồn tại."); }
+    }
+    public Product Adjust(StockAdjustment request)
+    {
+        if (!Guid.TryParse(request.ProductId, out _) || request.Delta == 0 || request.ExpectedVersion < 1 || request.Reason.Trim().Length is < 3 or > 200)
+            throw Error(StatusCode.InvalidArgument, "Điều chỉnh tồn kho không hợp lệ.");
+        using var db = Open(); using var tx = db.BeginTransaction(deferred: false);
+        var product = Find(db, tx, Guid.Parse(request.ProductId).ToString()) ?? throw Error(StatusCode.NotFound, "Không tìm thấy sản phẩm.");
+        if (product.Version != request.ExpectedVersion) throw Error(StatusCode.Aborted, "Tồn kho đã thay đổi. Hãy tải lại.");
+        var stock = (long)product.Stock + request.Delta;
+        if (stock is < 0 or > 1000000000) throw Error(StatusCode.FailedPrecondition, "Số lượng tồn sau điều chỉnh không hợp lệ.");
+        using var update = Command(db, tx, "UPDATE Products SET Stock=$stock,Version=Version+1 WHERE Id=$id", ("$stock", stock), ("$id", product.Id)); update.ExecuteNonQuery();
+        Movement(db, tx, product.Id, request.Delta, null, request.Reason.Trim());
+        var result = Find(db, tx, product.Id)!; tx.Commit(); return result;
+    }
+    public StockCheck Check(IEnumerable<StockItem> items)
+    {
+        var valid = Validate(items); using var db = Open();
+        foreach (var item in valid)
+        {
+            var product = Find(db, null, item.ProductId);
+            if (product is null) return new() { Sufficient = false, Reason = "Không tìm thấy sản phẩm." };
+            if (product.Stock < item.Quantity) return new() { Sufficient = false, Reason = $"Không đủ hàng: {product.Sku}." };
+        }
+        return new() { Sufficient = true };
+    }
+    public DeductionResult Deduct(DeductionRequest request, CancellationToken ct)
+    {
+        if (!Guid.TryParse(request.OrderId, out _)) throw Error(StatusCode.InvalidArgument, "OrderId không hợp lệ.");
+        request.OrderId = Guid.Parse(request.OrderId).ToString();
+        var items = Validate(request.Items);
+        var canonical = string.Join(";", items.Select(i => $"{i.ProductId}:{i.Quantity}"));
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
+        using var db = Open(); using var tx = db.BeginTransaction(deferred: false);
+        using (var previous = Command(db, tx, "SELECT RequestHash,ResultJson FROM Deductions WHERE OrderId=$id", ("$id", request.OrderId)))
+        {
+            using var row = previous.ExecuteReader();
+            if (row.Read())
+            {
+                if (row.GetString(0) != hash) throw Error(StatusCode.AlreadyExists, "OrderId đã được dùng cho nội dung khác.");
+                return JsonParser.Default.Parse<DeductionResult>(row.GetString(1));
+            }
+        }
+        ct.ThrowIfCancellationRequested();
+        var result = new DeductionResult { Accepted = true };
+        foreach (var item in items)
+        {
+            var product = Find(db, tx, item.ProductId);
+            if (product is null) { result.Accepted = false; result.Reason = "Sản phẩm không tồn tại."; break; }
+            result.Lines.Add(new OrderLine { ProductId = product.Id, Sku = product.Sku, Name = product.Name, Quantity = item.Quantity, PriceVnd = product.PriceVnd });
+            if (product.Stock < item.Quantity) { result.Accepted = false; result.Reason = $"Không đủ hàng: {product.Sku}."; }
+        }
+        if (result.Accepted) foreach (var item in items)
+        {
+            using var update = Command(db, tx, "UPDATE Products SET Stock=Stock-$quantity,Version=Version+1 WHERE Id=$id AND Stock >= $quantity", ("$id", item.ProductId), ("$quantity", item.Quantity));
+            if (update.ExecuteNonQuery() != 1) throw Error(StatusCode.Aborted, "Tồn kho thay đổi, hãy thử lại với cùng OrderId.");
+            Movement(db, tx, item.ProductId, -item.Quantity, request.OrderId, "Order accepted");
+        }
+        using var receipt = Command(db, tx, "INSERT INTO Deductions(OrderId,RequestHash,ResultJson,CreatedAt) VALUES($id,$hash,$result,$now)", ("$id", request.OrderId), ("$hash", hash), ("$result", JsonFormatter.Default.Format(result)), ("$now", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+        receipt.ExecuteNonQuery(); ct.ThrowIfCancellationRequested(); tx.Commit(); return result;
+    }
+    private static List<StockItem> Validate(IEnumerable<StockItem> items)
+    {
+        var list = items.ToList();
+        if (list.Count is < 1 or > 50 || list.Any(i => !Guid.TryParse(i.ProductId, out _) || i.Quantity is < 1 or > 1000) || list.Select(i => Guid.Parse(i.ProductId)).Distinct().Count() != list.Count)
+            throw Error(StatusCode.InvalidArgument, "Đơn cần 1–50 sản phẩm khác nhau, số lượng mỗi dòng từ 1–1000.");
+        return list.Select(i => new StockItem { ProductId = Guid.Parse(i.ProductId).ToString(), Quantity = i.Quantity }).OrderBy(i => i.ProductId, StringComparer.Ordinal).ToList();
+    }
+    private static void Movement(SqliteConnection db, SqliteTransaction tx, string id, int delta, string? orderId, string reason)
+    {
+        using var insert = Command(db, tx, "INSERT INTO StockMovements(Id,ProductId,Delta,OrderId,Reason,CreatedAt) VALUES($id,$product,$delta,$order,$reason,$now)", ("$id", Guid.NewGuid().ToString()), ("$product", id), ("$delta", delta), ("$order", (object?)orderId ?? DBNull.Value), ("$reason", reason), ("$now", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())); insert.ExecuteNonQuery();
+    }
+    private void Seed()
+    {
+        if (List().Products.Count > 0) return;
+        foreach (var item in new[] { ("KB-01", "Bàn phím cơ", 850000L, 20), ("MS-02", "Chuột không dây", 320000L, 35), ("MN-03", "Màn hình 24 inch", 2800000L, 8), ("HP-04", "Tai nghe", 590000L, 0), ("CB-05", "Cáp USB-C", 150000L, 50), ("ST-06", "Giá đỡ laptop", 420000L, 12) })
+            Create(new() { Sku = item.Item1, Name = item.Item2, PriceVnd = item.Item3, InitialStock = item.Item4 });
+    }
+    private static RpcException Error(StatusCode code, string message) => new(new Status(code, message));
+}

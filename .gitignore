@@ -1,0 +1,13 @@
+**/bin/
+**/obj/
+**/data/
+artifacts/
+.env
+.env.*
+!.env.example
+*.db
+*.db-shm
+*.db-wal
+*.log
+.DS_Store
+__pycache__/
