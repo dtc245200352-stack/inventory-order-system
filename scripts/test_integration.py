@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Real REST -> gRPC -> independent SQLite integration tests. No external Python packages."""
-import concurrent.futures, json, os, socket, sqlite3, subprocess, tempfile, time, uuid
+import concurrent.futures, json, os, socket, sqlite3, subprocess, tempfile, time, uuid, copy
 from pathlib import Path
-from urllib.request import Request, urlopen
+from urllib.request import Request, urlopen, build_opener, HTTPCookieProcessor
+from http.cookiejar import CookieJar
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 ROOT=Path(__file__).resolve().parents[1]
@@ -21,9 +22,11 @@ with tempfile.TemporaryDirectory(prefix='stockflow-test-') as temp:
     data=Path(temp);processes={};logs={}
     port,grpc,health=free_port(),free_port(),free_port()
     base=f'http://localhost:{port}'
+    clients={'anon':{'opener':build_opener(HTTPCookieProcessor(CookieJar())), 'csrf':''}}
+    default_client='anon'
     def start(name):
         folder=ROOT/'src'/name
-        env={**os.environ,'DataDirectory':str(data/name),'Logging__LogLevel__Default':'Warning','Logging__LogLevel__Microsoft.AspNetCore':'Warning'}
+        env={**os.environ,'DataDirectory':str(data/name),'Logging__LogLevel__Default':'Warning','Logging__LogLevel__Microsoft.AspNetCore':'Warning','InternalServiceKey':'test-service-key-only-in-temporary-tests-2026',**{f'Auth__{role}Password':'Test-Only-'+role+'-Password!2026' for role in ('Admin','Warehouse','Sales')}}
         if name=='Inventory.Service':env.update(GrpcPort=str(grpc),HealthPort=str(health),SeedDemo='true')
         else:env.update(Port=str(port),InventoryUrl=f'http://localhost:{grpc}')
         log=open(data/(name+'.log'),'a');logs[name]=log
@@ -35,18 +38,27 @@ with tempfile.TemporaryDirectory(prefix='stockflow-test-') as temp:
             try:p.wait(timeout=8)
             except subprocess.TimeoutExpired:p.kill();p.wait()
         if name in logs:logs.pop(name).close()
-    def request(path,method='GET',body=None,key=None,origin=None):
+    def request(path,method='GET',body=None,key=None,origin=None,client=None,csrf=True):
+        account=clients[client or default_client]
         headers={'Content-Type':'application/json'}
+        if csrf and method!='GET':headers['X-CSRF-TOKEN']=account['csrf']
         if key:headers['Idempotency-Key']=key
         if origin:headers['Origin']=origin
         req=Request(base+path,data=None if body is None else json.dumps(body).encode(),method=method,headers=headers)
         try:
-            with urlopen(req,timeout=15) as res:raw=res.read();return res.status,json.loads(raw) if raw else None
+            with account['opener'].open(req,timeout=15) as res:raw=res.read();return res.status,json.loads(raw) if raw else None
         except HTTPError as e:
             raw=e.read()
             try:value=json.loads(raw)
             except ValueError:value=raw.decode()
             return e.code,value
+    def login(role):
+        name=role.lower();clients[name]={'opener':build_opener(HTTPCookieProcessor(CookieJar())),'csrf':''}
+        clients[name]['csrf']=request('/auth/csrf',client=name)[1]['token']
+        status,user=request('/auth/login','POST',{'username':name,'password':'Test-Only-'+role+'-Password!2026'},client=name)
+        assert status==200,(status,user)
+        clients[name]['csrf']=request('/auth/csrf',client=name)[1]['token']
+        return user
     def wait_ready():
         deadline=time.monotonic()+30
         while time.monotonic()<deadline:
@@ -61,8 +73,8 @@ with tempfile.TemporaryDirectory(prefix='stockflow-test-') as temp:
         status,p=request('/products','POST',{'sku':sku,'name':'Test '+sku,'priceVnd':10000,'initialStock':quantity})
         assert status==201,(status,p)
         return p
-    def order(items,key=None,customer='Khách kiểm thử'):
-        return request('/orders','POST',{'customerName':customer,'items':[{'productId':id,'quantity':qty} for id,qty in items]},key or str(uuid.uuid4()))
+    def order(items,key=None,customer='Khách kiểm thử',client=None):
+        return request('/orders','POST',{'customerName':customer,'items':[{'productId':id,'quantity':qty} for id,qty in items]},key or str(uuid.uuid4()),client=client)
     def terminal(id):
         deadline=time.monotonic()+20
         while time.monotonic()<deadline:
@@ -72,6 +84,7 @@ with tempfile.TemporaryDirectory(prefix='stockflow-test-') as temp:
         raise AssertionError('Pending order did not recover')
     try:
         start('Inventory.Service');start('Orders.Service');wait_ready()
+        login('Admin');default_client='admin'
         check(len(products())==6,'Demo products available through real gRPC')
         p=create_product('TEST-A',10);q=create_product('TEST-B',0)
         key=str(uuid.uuid4());status,accepted=order([(p['id'],3)],key)
@@ -157,6 +170,66 @@ with tempfile.TemporaryDirectory(prefix='stockflow-test-') as temp:
         check(h1['total']==3 and len(h1['items'])==1 and h1['items'][0]['id']!=h2['items'][0]['id'],'Stock history pagination returns distinct rows and full total')
         check(request('/products/'+q['id']+'/movements')[1]['total']==1,'Rejected orders do not create stock movements')
         check(request('/products/'+str(uuid.uuid4())+'/movements')[0]==404 and request(history_path+'?page=0')[0]==400 and request(history_path+'?pageSize=101')[0]==400,'Inventory validates history product ID and paging through gRPC')
+        check(request('/products',client='anon')[0]==401 and request('/orders/search',client='anon')[0]==401,'Anonymous callers cannot read business APIs')
+        check(request('/products','POST',{},csrf=False)[0]==400,'Authenticated writes require a valid CSRF token')
+        admin=request('/auth/me')[1];sales=login('Sales');warehouse=login('Warehouse')
+        check(admin['role']=='Admin' and sales['role']=='Sales' and warehouse['role']=='Warehouse','Login assigns persisted server-side roles')
+        week=create_product('WEEK-ONE',12)
+        product_path='/products/'+week['id']
+        edit={'name':'Tên mới tuần một','priceVnd':20000,'isActive':True,'version':week['version']}
+        check(request('/products','POST',{'sku':'FORGED','name':'Unauthorized','priceVnd':1,'initialStock':0},client='sales')[0]==403 and request(product_path,'PATCH',edit,client='warehouse')[0]==403,'Sales and Warehouse cannot create or edit catalog via direct API')
+        adjust={'delta':1,'version':week['version'],'reason':'Kiểm thử quyền kho'}
+        check(request(product_path+'/stock','PATCH',adjust,client='sales')[0]==403,'Sales cannot bypass stock permissions with direct HTTP calls')
+        status,changed=request(product_path+'/stock','PATCH',adjust,client='warehouse')
+        check(status==200 and changed['stock']==13,'Warehouse can adjust stock')
+        check(order([(week['id'],1)],client='warehouse')[0]==403,'Warehouse cannot create orders')
+        sale_key=str(uuid.uuid4());_,old_order=order([(week['id'],1)],sale_key,client='sales');old_order=terminal(old_order['id'])
+        check(old_order['status']=='Accepted' and old_order['totalVnd']==10000,'Sales can create an order with authoritative price')
+        live=next(x for x in products() if x['id']==week['id']);edit['version']=live['version']
+        status,edited=request(product_path,'PATCH',edit)
+        check(status==200 and edited['name']==edit['name'] and edited['priceVnd']==20000 and edited['stock']==12,'Admin edits product metadata without changing stock')
+        check(request(product_path,'PATCH',edit)[0]==409,'Stale metadata update cannot overwrite newer product version')
+        edit.update(version=edited['version'],isActive=False)
+        status,inactive=request(product_path,'PATCH',edit)
+        _,inactive_order=order([(week['id'],1)],client='sales')
+        check(status==200 and not inactive['isActive'] and terminal(inactive_order['id'])['status']=='Rejected' and stock(week['id'])==12,'Inactive products reject new orders without deducting stock')
+        _,replayed=order([(week['id'],1)],sale_key,client='sales')
+        check(replayed['id']==old_order['id'] and replayed['lines'][0]['name']=='Test WEEK-ONE' and replayed['totalVnd']==10000 and stock(week['id'])==12,'Existing order preserves original name and price after edit/deactivation and retry')
+        edit.update(version=inactive['version'],isActive=True)
+        status,active=request(product_path,'PATCH',edit)
+        check(status==200 and active['isActive'],'Admin can reactivate product without deleting its history')
+        _,separate_key=order([(week['id'],1)],sale_key,client='admin')
+        check(separate_key['id']!=old_order['id'],'Idempotency keys are isolated between staff accounts')
+        jar=next(h.cookiejar for h in clients['sales']['opener'].handlers if isinstance(h,HTTPCookieProcessor))
+        replay_jar=CookieJar()
+        for cookie in jar:replay_jar.set_cookie(copy.copy(cookie))
+        clients['replay']={'opener':build_opener(HTTPCookieProcessor(replay_jar)),'csrf':clients['sales']['csrf']}
+        check(request('/auth/logout','POST',{},client='sales')[0]==200 and request('/auth/me',client='sales')[0]==401,'Logout revokes the session and prevents subsequent API access')
+        # Database proof: passwords are salted hashes, never plaintext.
+        with sqlite3.connect(orders_db) as db:
+            hashes=db.execute('SELECT PasswordHash FROM StaffUsers').fetchall()
+            db.execute("UPDATE StaffSessions SET ExpiresAt=0 WHERE UserId=?",(warehouse['id'],))
+        check(len(hashes)==3 and all('Password!2026' not in h[0] and h[0].startswith('AQAAAA') for h in hashes),'Only ASP.NET Identity password hashes are persisted')
+        check(request('/auth/me',client='warehouse')[0]==401,'Expired server-side session is rejected')
+        for attempt in range(5):
+            clients['anon']['csrf']=request('/auth/csrf',client='anon')[1]['token']
+            assert request('/auth/login','POST',{'username':'sales','password':'wrong-password'},client='anon')[0]==401
+        status,_=request('/auth/login','POST',{'username':'sales','password':'Test-Only-Sales-Password!2026'},client='anon')
+        check(status==401,'Five failed logins temporarily lock the account, even for correct password')
+        with sqlite3.connect(orders_db) as db:db.execute("UPDATE StaffUsers SET LockedUntil=1 WHERE Username='sales'")
+        login('Sales')
+        check(request('/auth/me',client='sales')[0]==200,'Account becomes usable after lockout expiry')
+        check(request('/auth/me',client='replay')[0]==401,'Copied authentication cookie cannot be replayed after logout')
+        result=subprocess.run(['dotnet',str(ROOT/'tests/GrpcBoundary/bin/Debug/net10.0/GrpcBoundary.dll'),f'http://localhost:{grpc}'],env={**os.environ,'InternalServiceKey':'test-service-key-only-in-temporary-tests-2026'},capture_output=True,text=True,timeout=15)
+        check(result.returncode==0,'Direct gRPC requires service credentials: '+result.stdout.strip()+result.stderr[-300:])
+        # Recreate the previous Products schema on test-only data, preserving rows.
+        stop('Inventory.Service')
+        with sqlite3.connect(inventory_db) as db:
+            expected=db.execute('SELECT COUNT(*),SUM(Stock) FROM Products').fetchone()
+            db.execute('ALTER TABLE Products DROP COLUMN IsActive');db.execute('PRAGMA user_version=1')
+        start('Inventory.Service');wait_ready()
+        migrated=products()
+        check(len(migrated)==expected[0] and sum(x['stock'] for x in migrated)==expected[1] and all(x['isActive'] for x in migrated),'Legacy inventory schema upgrades without losing products or stock')
         print(f'\nALL {checks} INTEGRATION CHECKS PASSED',flush=True)
     except Exception:
         for path in data.glob('*.log'):

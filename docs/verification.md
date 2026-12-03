@@ -1,5 +1,20 @@
 # Kết quả kiểm chứng — cập nhật 03/12/2026
 
+## Bổ sung tuần 1 — 03/12/2026
+
+- Build cuối toàn solution (gồm project GrpcBoundary): **0 warning, 0 error**.
+- **59/59 ca tích hợp đã đạt** với REST/gRPC/SQLite thật: gồm 37 ca trước, 19 ca đăng nhập/phân quyền/sửa sản phẩm và 3 ca bảo vệ gRPC/phiên/nâng cấp schema.
+- Kiểm chứng người chưa đăng nhập bị 401; ghi thiếu CSRF bị 400; Sales không sửa kho; Warehouse không sửa danh mục/tạo đơn; Admin sửa danh mục; quyền được kiểm tra bằng HTTP trực tiếp.
+- Sửa tên/giá không đổi tồn; version cũ bị từ chối; sản phẩm ngừng bán không trừ hàng; đơn đã tạo vẫn giữ tên/giá cũ; mở bán lại được; key tạo đơn tách theo tài khoản.
+- Kiểm chứng hash mật khẩu, hết hạn phiên, đăng xuất, khóa sau 5 lần sai và mở lại sau thời gian khóa.
+- `node scripts/test_draft.mjs` đạt: khôi phục giỏ và yêu cầu đang chờ, tách tài khoản, dữ liệu hỏng/không hợp lệ, xóa yêu cầu đã xong. Cú pháp JavaScript và hai script Python đã kiểm tra đạt.
+- Trình duyệt: Admin đăng nhập, sửa DEMO-UI thành “Sản phẩm demo tuần 1” giá 15.000đ/ngừng bán; nút thêm bị vô hiệu hóa. Giỏ Cáp USB-C ×2 và tên khách giữ nguyên sau tải trang; xác nhận tạo đơn Accepted 300.000đ, tồn từ 50 xuống 48; đăng xuất trở về màn hình đăng nhập.
+- Viewport 390×844: trang không tràn ngang (scrollWidth = clientWidth = 390). Đã kiểm tra lại CSS cuối: thẻ sản phẩm, nút sửa/kho/lịch sử, giỏ và form hiển thị đủ, không tràn ngang. Chưa kiểm tra thiết bị di động thật.
+- Ba ca bổ sung đã đạt: cookie sao chép không dùng lại được sau logout; gRPC thiếu/sai khóa bị từ chối, đúng khóa được chấp nhận; database schema cũ tự nâng cấp mà không mất sản phẩm hoặc số lượng.
+- Trình duyệt Sales: có giỏ và thêm vào đơn, không có sửa danh mục/điều chỉnh kho. Warehouse: có điều chỉnh kho/lịch sử, không có giỏ hoặc sửa danh mục. Đăng xuất từng tài khoản thành công; thông tin giỏ của Admin không hiện ở Sales.
+- Kiểm tra các file có thể commit: không chứa mật khẩu hoặc khóa nội bộ của máy demo; data/demo-accounts.json và thư mục khóa Data Protection được Git bỏ qua. `git diff --check` đạt.
+
+
 ## Bản cập nhật 03/12
 
 - Build .NET: **0 warning, 0 error**; JavaScript kiểm tra cú pháp thành công.

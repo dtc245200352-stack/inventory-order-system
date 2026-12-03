@@ -1,0 +1,15 @@
+import assert from 'node:assert/strict';
+import { createDraftStorage } from '../src/Orders.Service/wwwroot/draft-store.mjs';
+const entries=new Map();const storage={getItem:key=>entries.get(key)||null,setItem:(key,value)=>entries.set(key,value),removeItem:key=>entries.delete(key)};
+const a=createDraftStorage(storage,'a'),b=createDraftStorage(storage,'b');
+const id='a0862f77-1147-4f49-9856-b9fe775c3a7d';
+a.saveDraft('Khách Việt',[{productId:id,quantity:2}]);
+assert.deepEqual(createDraftStorage(storage,'a').loadDraft(),{customerName:'Khách Việt',items:[{productId:id,quantity:2}]});
+assert.deepEqual(b.loadDraft(),{customerName:'',items:[]});
+a.savePending({key:id,body:{customerName:'Khách Việt',items:[{productId:id,quantity:2}]}});
+assert.equal(createDraftStorage(storage,'a').loadPending().key,id);assert.equal(b.loadPending(),null);
+assert.throws(()=>a.saveDraft('Invalid',[{productId:id,quantity:-1}]));
+entries.set('stockflow:v1:a:draft','{broken');assert.deepEqual(a.loadDraft(),{customerName:'',items:[]});
+entries.set('stockflow:v1:a:pending',JSON.stringify({key:id,body:{customerName:'X',items:[]}}));assert.equal(a.loadPending(),null);
+a.clearPending();assert.equal(a.loadPending(),null);
+console.log('PASS: reload recovery, account isolation, pending recovery, invalid/corrupt data and clearing pending');

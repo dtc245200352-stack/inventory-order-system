@@ -1,72 +1,76 @@
-# Kế hoạch Đề tài 13 — Quản lý tồn kho đa dịch vụ
+# Kế hoạch 4 tuần — Đề tài 13
 
-Cập nhật **03/12/2026**. Dự án mới bắt đầu **02/12/2026**. Người thực hiện cho biết còn **khoảng 4 tuần** tính từ 03/12; vì vậy lấy **31/12/2026 làm mốc nộp dự kiến**, chưa phải ngày chính thức của giảng viên.
+Cập nhật 03/12/2026. Hạn nộp người thực hiện cho biết là khoảng 4 tuần nữa; 31/12 là mốc dự kiến, chưa phải hạn chính thức. Kế hoạch này dành riêng cho **quản lý tồn kho đa dịch vụ**.
 
-Mục tiêu nội bộ: **16/12 có bản đủ để nộp** gồm code, hướng dẫn chạy, báo cáo và slide. Từ 17–30/12 dành cho góp ý, sửa lỗi và luyện bảo vệ. Nếu xác nhận hạn nộp sớm hơn thì điều chỉnh ngay.
+## Tuần 1: hoàn thiện chức năng và nền tảng sử dụng (03–09/12)
 
-## Đang ở đâu?
+**Phần hiện thực và kiểm chứng tuần 1 đã hoàn thành sớm trong ngày 03/12.** Chi tiết ở verification.md; tuần 2–4 vẫn là kế hoạch chưa hoàn thành.
 
-- 02/12: có bản nền thực hiện 8 nhóm chức năng bắt buộc, giao diện tiếng Việt, hai service và hai database riêng; 24 kiểm tra tích hợp đạt.
-- 03/12: thêm tìm kiếm/lọc/phân trang đơn trên server, xem lịch sử nhập/trừ kho qua gRPC và liên kết tới đơn liên quan; **37/37 kiểm tra tích hợp đạt**; kiểm tra giao diện bằng thao tác thực tế.
-- Các mốc “ngày 1–10” trong ước lượng ban đầu là phần việc dự kiến, không phải số ngày đã trôi qua. Bản nền đã làm sớm nhiều phần việc đó; chưa đồng nghĩa đồ án và tài liệu đã hoàn thiện.
-- Chưa xong: báo cáo, slide, xác nhận rubric/công nghệ bắt buộc, kiểm tra cài mới và hoàn thiện trải nghiệm sử dụng. Chưa có đăng nhập hay triển khai Internet.
+Các ngày dưới đây là mốc phân bổ công việc, không phải lịch tự chạy. Phần làm sớm được ghi đúng ngày thực tế 03/12, không tạo commit giả theo ngày.
 
-## Phạm vi bắt buộc từ ảnh đề bài
-
-1. Quản lý sản phẩm và tồn kho.
-2. Tạo đơn từ client.
-3. Order Service gọi Inventory Service qua gRPC để kiểm tra tồn.
-4. Giữ hoặc trừ hàng khi chấp nhận: hệ thống chọn **trừ hàng**.
-5. Từ chối đơn khi không đủ hàng.
-6. Tra cứu trạng thái đơn.
-7. Tra cứu số lượng tồn hiện tại.
-8. Dữ liệu tách theo service; Order Service không đọc Inventory DB.
-
-REST tối thiểu: `POST /orders`, `GET /orders/{id}`, `GET /products`. gRPC tối thiểu: `CheckStock`, `DeductStock`.
-
-Thiết kế hiện tại: C#/.NET, gRPC, hai file SQLite riêng. Idempotency-Key, biên nhận trừ kho, transaction và retry Pending là các bổ sung để luồng ổn định. Nếu môn học bắt buộc SQL Server/PostgreSQL hoặc đăng nhập, cần xác nhận sớm, trước khi chốt báo cáo.
-
-## Lịch từng ngày
-
-Những ngày phía trước là kế hoạch, **không phải tác vụ đã hoàn thành hoặc tác vụ tự động được lên lịch**. Phần việc nào làm sớm sẽ ghi nhận đúng ngày thực tế.
-
-| Ngày | Công việc chính | Kết quả cần có |
+| Mốc | Công việc | Trạng thái thực tế ngày 03/12 |
 | --- | --- | --- |
-| 02/12 | Dựng bản nền Order–Inventory, gRPC, client, kiểm thử | **Đã làm:** chạy được luồng chính, 24 kiểm tra đạt |
-| 03/12 | Tìm/lọc/phân trang đơn, lịch sử kho, chỉnh lịch | **Đã làm:** 37 kiểm tra đạt; UI tra cứu/lịch sử hoạt động |
-| 04/12 | Rà biểu mẫu, giỏ hàng, lỗi mạng và giao diện nhỏ | Danh sách lỗi được sửa; dữ liệu nhập không bị mất khi làm mới |
-| 05/12 | Đối chiếu rubric; khóa phạm vi và công nghệ | Bảng yêu cầu ↔ màn hình/API/kiểm thử; xác định rõ hạng mục tùy chọn |
-| 06/12 | Kiểm tra tải code mới và cài chạy từ đầu | Hướng dẫn README được kiểm chứng ở thư mục sạch |
-| 07/12 | Viết báo cáo: lý do chọn đề tài, mục tiêu, phạm vi | Bản nháp phần mở đầu và phân tích yêu cầu |
-| 08/12 | Viết kiến trúc, dữ liệu, hợp đồng gRPC | Sơ đồ thành phần, dữ liệu, trình tự tạo đơn |
-| 09/12 | Viết phần hiện thực và chụp minh họa | Mô tả đúng màn hình, endpoint và code đang có |
-| 10/12 | Viết phần kiểm thử, đánh giá, hạn chế | Bảng ca kiểm thử và kết quả thực tế, không ghi tính năng chưa làm |
-| 11/12 | Hoàn thiện báo cáo và cách trình bày | Bản báo cáo đầy đủ theo mẫu môn học nếu có |
-| 12/12 | Làm slide thuyết trình | Slide ngắn, có kiến trúc, luồng demo và kết quả |
-| 13/12 | Chuẩn bị kịch bản demo và câu hỏi bảo vệ | Demo 5–7 phút; giải thích được gRPC, transaction, retry |
-| 14/12 | Chạy tổng duyệt đầu cuối | Đối chiếu ứng dụng, báo cáo, slide; ghi lỗi cần sửa |
-| 15/12 | Sửa lỗi tổng duyệt, đóng gói | Code/tag phiên bản, tài liệu và dữ liệu demo nhất quán |
-| 16/12 | Chốt bản đủ để nộp | Bộ code + báo cáo + slide + hướng dẫn chạy đã kiểm tra |
-| 17/12 | Đọc lại báo cáo và tự trình bày kiến trúc | Liệt kê chỗ còn chưa hiểu để giải thích lại |
-| 18/12 | Luyện giải thích protobuf và gRPC | Phân biệt REST phía client và gRPC giữa service |
-| 19/12 | Luyện tình huống thiếu hàng và đồng thời | Giải thích vì sao kiểm tra tồn chưa đủ để tránh bán vượt tồn |
-| 20/12 | Luyện tình huống mất phản hồi và retry | Giải thích Pending và biên nhận chống trừ lặp |
-| 21/12 | Ghi nhận góp ý giảng viên/nhóm nếu có | Danh sách sửa có mức ưu tiên và phạm vi rõ |
-| 22/12 | Sửa góp ý về nghiệp vụ/kiến trúc | Code và kiểm thử tương ứng, nếu có thay đổi |
-| 23/12 | Sửa góp ý về báo cáo/slide | Nội dung khớp với phiên bản code mới |
-| 24/12 | Kiểm tra lại các phần vừa thay đổi | Bằng chứng kiểm thử cho thay đổi, không chạy lặp vô ích |
-| 25/12 | Tập demo có bấm giờ | Trình bày đủ luồng chấp nhận, từ chối, lịch sử |
-| 26/12 | Chuẩn bị phương án demo dự phòng | Hướng dẫn chạy offline sau khi đã tải dependencies; video nếu cần |
-| 27/12 | Rà gói nộp và thông tin sinh viên/nhóm | Đúng tên file, mẫu, định dạng theo yêu cầu môn |
-| 28/12 | Đóng băng tính năng | Chỉ sửa lỗi ảnh hưởng chạy demo hoặc tính đúng đắn |
-| 29/12 | Kiểm tra bản sao lưu và gói nộp cuối | Khôi phục được code/tài liệu, không chứa dữ liệu riêng tư |
-| 30/12 | Sẵn sàng nộp theo lịch chính thức | Mở thử file, kiểm tra đường dẫn GitHub và hướng dẫn |
-| 31/12 | Mốc nộp tạm tính | Nộp theo ngày/giờ thật do giảng viên công bố |
+| 03/12 | Đối chiếu đề bài; chốt ranh giới Order/Inventory, hai DB và API | Đã có kiến trúc, protobuf, bảng đối chiếu bên dưới |
+| 04/12 | Quản lý sản phẩm: tạo, sửa tên/giá, ngừng/mở bán, tìm và phân trang | Đã triển khai; API kiểm tra phiên bản và chặn sản phẩm ngừng bán |
+| 05/12 | Giỏ nháp, kiểm tra biểu mẫu, xác nhận đơn, thử lại không tạo trùng | Đã triển khai; kiểm tra module và thao tác lưu giỏ sau tải trang đạt |
+| 06/12 | Giao diện màn hình nhỏ, trạng thái tải/lỗi/rỗng | Đã triển khai; đã kiểm tra hình ảnh cuối ở viewport 390px, thẻ sản phẩm/giỏ không tràn ngang |
+| 07/12 | Đăng nhập/đăng xuất, hash mật khẩu, phiên và CSRF | Đã triển khai; kiểm tra API đăng nhập, hết hạn, đăng xuất và khóa tạm đạt |
+| 08/12 | Quyền Admin/Warehouse/Sales và bảo vệ gRPC nội bộ | Đã kiểm tra API và giao diện ba vai trò; gọi gRPC thiếu/sai khóa bị từ chối |
+| 09/12 | Kiểm tra tổng hợp, cập nhật tài liệu, commit/push GitHub | Code và tài liệu đã hoàn thiện; build không lỗi/cảnh báo; 59/59 ca tích hợp đạt |
 
-## Cách theo dõi mỗi buổi
+**Điều kiện đóng tuần 1:** luồng nghiệp vụ đúng đề, giỏ giữ sau tải trang, API thực thi quyền, dữ liệu cũ không mất, build và toàn bộ kiểm tra cuối đạt, tài liệu khớp, commit đã có trên GitHub. Không đánh dấu hoàn tất toàn bộ khi còn ca kiểm tra hoặc push chưa xác nhận.
 
-1. Chọn phần việc tiếp theo còn thiếu; không làm lại chức năng đã đạt chỉ để khớp số ngày.
-2. Sau thay đổi code: build và kiểm thử liên quan, ghi bằng chứng vào `verification.md`.
-3. Sau khi kiểm tra đạt: commit/push vào repository hiện tại. Không tạo commit giả theo ngày, không trộn dự án cũ.
-4. Dành khoảng 30 phút tự chạy demo và giải thích phần vừa làm để chuẩn bị bảo vệ.
-5. Lịch này không tự kích hoạt chạy hoặc đẩy GitHub mỗi ngày; cập nhật diễn ra trong các buổi làm việc được yêu cầu.
+## Đối chiếu ảnh đề bài
+
+| Yêu cầu | Phần hiện thực | Bằng chứng kiểm tra |
+| --- | --- | --- |
+| 1. Quản lý sản phẩm và số lượng | Danh mục, tạo/sửa/ngừng bán; điều chỉnh kho qua gRPC | SKU trùng, giá âm, sửa đồng thời, số lượng không âm |
+| 2. Tạo đơn từ client | Giỏ hàng, xác nhận, POST /orders | Đơn nhiều dòng, đầu vào sai, request lặp |
+| 3. Order gọi Inventory bằng gRPC | CheckStock và DeductStock trong protobuf | Hai tiến trình thật giao tiếp gRPC |
+| 4. Giữ hoặc trừ khi chấp nhận | Chọn trừ kho ngay, transaction toàn đơn | Accepted trừ đúng; không trừ một phần |
+| 5. Từ chối khi thiếu hàng | Rejected kèm lý do | Thiếu hàng, cạnh tranh 12 đơn với 5 đơn vị |
+| 6. Tra cứu trạng thái | GET /orders/{id}, tìm/lọc/phân trang | Pending/Accepted/Rejected, đơn cũ ngoài 100 đơn gần nhất |
+| 7. Tra cứu tồn hiện tại | GET /products chuyển qua Inventory | Đối chiếu tồn trước/sau đơn và điều chỉnh |
+| 8. Tách dữ liệu từng service | orders.db và inventory.db riêng | Kiểm tra bảng sở hữu và dữ liệu sau restart |
+
+REST tối thiểu đã có: POST /orders, GET /orders/{id}, GET /products. gRPC có kiểm tra và trừ tồn. Công nghệ hiện thực là C#/.NET, protobuf/gRPC, SQLite; ảnh không nêu bắt buộc SQL Server/PostgreSQL. Rubric hoặc mẫu báo cáo bổ sung của giảng viên chưa được cung cấp, nên bảng này chỉ đối chiếu ảnh đã nhận.
+
+Đăng nhập/phân quyền, giỏ nháp, lịch sử, idempotency và retry là phần bổ sung để bản nộp chỉn chu. Không cần thêm RabbitMQ/SignalR của đề tài cũ.
+
+## Tuần 2: hoàn thiện nghiệp vụ và vận hành demo (10–16/12)
+
+| Ngày | Công việc | Kết quả cần có |
+| --- | --- | --- |
+| 10/12 | Ghi người thực hiện điều chỉnh kho và thao tác quan trọng | Lịch sử có tài khoản, thời gian, lý do; lấy danh tính từ server |
+| 11/12 | Thống kê tồn, hàng sắp hết và đơn theo trạng thái | Số liệu đọc từ backend, giải thích rõ ý nghĩa từng chỉ số |
+| 12/12 | Rà lỗi mất kết nối, Pending, thao tác đồng thời | Thông báo dễ hiểu; không mất đơn hoặc trừ kho lặp |
+| 13/12 | Rà các biểu mẫu và quyền trên giao diện lẫn API | Bộ ca kiểm tra tương ứng thay đổi; không chỉ kiểm tra nút ẩn |
+| 14/12 | Kiểm tra cài từ bản checkout sạch | README chạy được, tài khoản/secret tạo đúng, không phụ thuộc dữ liệu máy làm |
+| 15/12 | Chuẩn bị dữ liệu demo và hướng dẫn sao lưu/khôi phục | Có thể chạy lại demo và phục hồi cả hai DB |
+| 16/12 | Tổng duyệt, sửa lỗi, chốt phiên bản chức năng | Build/test đạt; commit/tag và ghi rõ hạn chế |
+
+## Tuần 3: bộ tài liệu nộp (17–23/12)
+
+| Ngày | Công việc | Kết quả cần có |
+| --- | --- | --- |
+| 17/12 | Báo cáo: lý do, mục tiêu, phạm vi | Bản mở đầu đúng đề tài mới |
+| 18/12 | Phân tích yêu cầu, vai trò và use case | Mỗi chức năng gắn với tác nhân và điều kiện |
+| 19/12 | Sơ đồ kiến trúc, dữ liệu và trình tự | Thể hiện gRPC và hai database riêng |
+| 20/12 | Viết phần hiện thực, chụp màn hình | API và ảnh khớp code thực tế |
+| 21/12 | Viết kiểm thử, kết quả, hạn chế | Có bằng chứng thực tế; không khẳng định không còn lỗi |
+| 22/12 | Hoàn thiện báo cáo, làm slide | Theo mẫu môn học nếu được cung cấp |
+| 23/12 | Đối chiếu code/báo cáo/slide, đóng gói bản nháp | Bộ nộp đủ thành phần và thống nhất |
+
+## Tuần 4: bảo vệ và dự phòng (24–30/12)
+
+| Ngày | Công việc | Kết quả cần có |
+| --- | --- | --- |
+| 24/12 | Luyện giải thích REST, gRPC, database riêng | Tự trình bày được kiến trúc và hợp đồng protobuf |
+| 25/12 | Luyện giải thích transaction, idempotency, Pending | Phân biệt lỗi nghiệp vụ và lỗi kết nối |
+| 26/12 | Demo có bấm giờ, ghi hình dự phòng | Demo 5–7 phút gồm chấp nhận, từ chối, quyền, lịch sử |
+| 27/12 | Tổng hợp góp ý, sửa lỗi cần thiết | Chỉ thêm chức năng khi phù hợp hạn nộp |
+| 28/12 | Kiểm tra bản đóng gói trên môi trường sạch | Dependencies, dữ liệu demo và hướng dẫn đầy đủ |
+| 29/12 | Chốt báo cáo/slide, kiểm tra thông tin sinh viên | Tên file, mẫu và nội dung đúng yêu cầu môn |
+| 30/12 | Sao lưu, kiểm tra GitHub, sẵn sàng nộp | Bản cuối truy cập được; không chứa mật khẩu/dữ liệu riêng |
+
+Ngày 31/12 là mốc nộp tạm tính. Khi có ngày chính thức thì điều chỉnh các mốc cuối. Mỗi buổi làm việc sẽ cập nhật kết quả kiểm chứng và GitHub sau khi kiểm tra, không tự động chạy hoặc push hàng ngày ngoài phiên làm việc.

@@ -29,9 +29,16 @@ public sealed class InventoryStore
             Id TEXT PRIMARY KEY, ProductId TEXT NOT NULL REFERENCES Products(Id), Delta INTEGER NOT NULL,
             OrderId TEXT, Reason TEXT NOT NULL, CreatedAt INTEGER NOT NULL);
           CREATE INDEX IF NOT EXISTS IX_Movements_Product ON StockMovements(ProductId,CreatedAt);
-          PRAGMA user_version=1;
           """;
         command.ExecuteNonQuery();
+        using (var tx = db.BeginTransaction(deferred: false))
+        {
+            using var columns = Command(db, tx, "PRAGMA table_info(Products)");
+            bool hasActive = false;
+            using (var reader = columns.ExecuteReader()) while (reader.Read()) if (reader.GetString(1) == "IsActive") hasActive = true;
+            if (!hasActive) { using var alter = Command(db, tx, "ALTER TABLE Products ADD COLUMN IsActive INTEGER NOT NULL DEFAULT 1 CHECK(IsActive IN (0,1))"); alter.ExecuteNonQuery(); }
+            using var version = Command(db, tx, "PRAGMA user_version=2"); version.ExecuteNonQuery(); tx.Commit();
+        }
         if (config.GetValue<bool>("SeedDemo")) Seed();
     }
     private SqliteConnection Open() { var db = new SqliteConnection(connectionString); db.Open(); return db; }
@@ -41,15 +48,15 @@ public sealed class InventoryStore
         foreach (var (key, value) in args) command.Parameters.AddWithValue(key, value);
         return command;
     }
-    private static Product Read(SqliteDataReader r) => new() { Id = r.GetString(0), Sku = r.GetString(1), Name = r.GetString(2), PriceVnd = r.GetInt64(3), Stock = r.GetInt32(4), Version = r.GetInt64(5) };
+    private static Product Read(SqliteDataReader r) => new() { Id = r.GetString(0), Sku = r.GetString(1), Name = r.GetString(2), PriceVnd = r.GetInt64(3), Stock = r.GetInt32(4), Version = r.GetInt64(5), IsActive = r.GetBoolean(6) };
     private static Product? Find(SqliteConnection db, SqliteTransaction? tx, string id)
     {
-        using var command = Command(db, tx, "SELECT Id,Sku,Name,PriceVnd,Stock,Version FROM Products WHERE Id=$id", ("$id", id));
+        using var command = Command(db, tx, "SELECT Id,Sku,Name,PriceVnd,Stock,Version,IsActive FROM Products WHERE Id=$id", ("$id", id));
         using var reader = command.ExecuteReader(); return reader.Read() ? Read(reader) : null;
     }
     public ProductList List()
     {
-        using var db = Open(); using var command = Command(db, null, "SELECT Id,Sku,Name,PriceVnd,Stock,Version FROM Products ORDER BY Sku");
+        using var db = Open(); using var command = Command(db, null, "SELECT Id,Sku,Name,PriceVnd,Stock,Version,IsActive FROM Products ORDER BY Sku");
         using var reader = command.ExecuteReader(); var result = new ProductList(); while (reader.Read()) result.Products.Add(Read(reader)); return result;
     }
     public MovementPage Movements(MovementQuery query)
@@ -88,6 +95,18 @@ public sealed class InventoryStore
         }
         catch (SqliteException ex) when (ex.SqliteErrorCode == 19) { throw Error(StatusCode.AlreadyExists, "Mã SKU đã tồn tại."); }
     }
+    public Product Update(ProductUpdate request)
+    {
+        var name = request.Name.Trim();
+        if (!Guid.TryParse(request.ProductId, out var id) || name.Length is < 2 or > 120 || request.PriceVnd is < 0 or > 1000000000000 || request.ExpectedVersion < 1)
+            throw Error(StatusCode.InvalidArgument, "Thông tin sản phẩm không hợp lệ.");
+        using var db = Open(); using var tx = db.BeginTransaction(deferred: false);
+        var product = Find(db, tx, id.ToString()) ?? throw Error(StatusCode.NotFound, "Không tìm thấy sản phẩm.");
+        if (product.Version != request.ExpectedVersion) throw Error(StatusCode.Aborted, "Sản phẩm đã thay đổi. Hãy mở lại biểu mẫu.");
+        using var update = Command(db, tx, "UPDATE Products SET Name=$name,PriceVnd=$price,IsActive=$active,Version=Version+1 WHERE Id=$id",
+            ("$id", product.Id), ("$name", name), ("$price", request.PriceVnd), ("$active", request.IsActive ? 1 : 0));
+        update.ExecuteNonQuery(); var result = Find(db, tx, product.Id)!; tx.Commit(); return result;
+    }
     public Product Adjust(StockAdjustment request)
     {
         if (!Guid.TryParse(request.ProductId, out _) || request.Delta == 0 || request.ExpectedVersion < 1 || request.Reason.Trim().Length is < 3 or > 200)
@@ -108,6 +127,7 @@ public sealed class InventoryStore
         {
             var product = Find(db, null, item.ProductId);
             if (product is null) return new() { Sufficient = false, Reason = "Không tìm thấy sản phẩm." };
+            if (!product.IsActive) return new() { Sufficient = false, Reason = $"Sản phẩm ngừng kinh doanh: {product.Sku}." };
             if (product.Stock < item.Quantity) return new() { Sufficient = false, Reason = $"Không đủ hàng: {product.Sku}." };
         }
         return new() { Sufficient = true };
@@ -136,6 +156,7 @@ public sealed class InventoryStore
             var product = Find(db, tx, item.ProductId);
             if (product is null) { result.Accepted = false; result.Reason = "Sản phẩm không tồn tại."; break; }
             result.Lines.Add(new OrderLine { ProductId = product.Id, Sku = product.Sku, Name = product.Name, Quantity = item.Quantity, PriceVnd = product.PriceVnd });
+            if (!product.IsActive) { result.Accepted = false; result.Reason = $"Sản phẩm ngừng kinh doanh: {product.Sku}."; }
             if (product.Stock < item.Quantity) { result.Accepted = false; result.Reason = $"Không đủ hàng: {product.Sku}."; }
         }
         if (result.Accepted) foreach (var item in items)

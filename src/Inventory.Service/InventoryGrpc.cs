@@ -13,6 +13,7 @@ public sealed class InventoryGrpc(InventoryStore store) : Inventory.InventoryBas
     public override Task<MovementPage> ListStockMovements(MovementQuery request, ServerCallContext context) => Execute(() => store.Movements(request));
     public override Task<ServiceInfo> Ping(Empty request, ServerCallContext context) => Task.FromResult(new ServiceInfo { Name = "Inventory.Service" });
     public override Task<ProductList> ListProducts(Empty request, ServerCallContext context) => Execute(store.List);
+    public override Task<Product> UpdateProduct(ProductUpdate request, ServerCallContext context) => Execute(() => store.Update(request));
     public override Task<Product> CreateProduct(NewProduct request, ServerCallContext context) => Execute(() => store.Create(request));
     public override Task<Product> AdjustStock(StockAdjustment request, ServerCallContext context) => Execute(() => store.Adjust(request));
     public override Task<StockCheck> CheckStock(StockRequest request, ServerCallContext context) => Execute(() => store.Check(request.Items));

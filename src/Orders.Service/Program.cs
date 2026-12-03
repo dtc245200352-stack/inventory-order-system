@@ -1,3 +1,9 @@
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Antiforgery;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.DataProtection;
+using Grpc.Core.Interceptors;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -10,18 +16,44 @@ var builder = WebApplication.CreateBuilder(args);
 builder.WebHost.UseUrls($"http://localhost:{builder.Configuration.GetValue("Port", 5180)}");
 builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = 32 * 1024);
 builder.Services.AddProblemDetails();
+var keyDirectory = Path.Combine(Path.GetFullPath(builder.Configuration["DataDirectory"] ?? "data"), "keys");
+Directory.CreateDirectory(keyDirectory);
+if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(keyDirectory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+builder.Services.AddDataProtection().PersistKeysToFileSystem(new DirectoryInfo(keyDirectory)).SetApplicationName("Stockflow");
+builder.Services.AddAntiforgery(o => { o.HeaderName = "X-CSRF-TOKEN"; o.Cookie.Name = "Stockflow.Csrf"; o.Cookie.SameSite = SameSiteMode.Strict; });
+builder.Services.AddSingleton<AuthStore>();
+builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme).AddCookie(o => {
+    o.Cookie.Name = "Stockflow.Session"; o.Cookie.HttpOnly = true; o.Cookie.SameSite = SameSiteMode.Strict;
+    o.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest; o.ExpireTimeSpan = TimeSpan.FromHours(8); o.SlidingExpiration = false;
+    o.Events.OnRedirectToLogin = ctx => { ctx.Response.StatusCode = 401; return ctx.Response.WriteAsJsonAsync(new { title = "Vui lòng đăng nhập." }); };
+    o.Events.OnRedirectToAccessDenied = ctx => { ctx.Response.StatusCode = 403; return ctx.Response.WriteAsJsonAsync(new { title = "Tài khoản không có quyền thực hiện thao tác này." }); };
+    o.Events.OnValidatePrincipal = ctx => {
+        var session = ctx.Principal?.FindFirst("session")?.Value ?? "";
+        var user = ctx.HttpContext.RequestServices.GetRequiredService<AuthStore>().Session(session);
+        if (user is null) ctx.RejectPrincipal(); else ctx.ReplacePrincipal(AuthStore.Principal(user, session));
+        return Task.CompletedTask;
+    };
+});
+builder.Services.AddAuthorization(o => {
+    o.FallbackPolicy = new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build();
+    o.AddPolicy("Catalog", p => p.RequireRole("Admin"));
+    o.AddPolicy("Stock", p => p.RequireRole("Admin", "Warehouse"));
+    o.AddPolicy("Sales", p => p.RequireRole("Admin", "Sales"));
+});
+var serviceKey = builder.Configuration["InternalServiceKey"];
+if (string.IsNullOrWhiteSpace(serviceKey) || serviceKey.Length < 32) throw new InvalidOperationException("InternalServiceKey must have at least 32 characters.");
 builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow);
 builder.Services.AddSingleton(GrpcChannel.ForAddress(builder.Configuration["InventoryUrl"] ?? "http://localhost:5182"));
-builder.Services.AddSingleton(sp => new Inventory.InventoryClient(sp.GetRequiredService<GrpcChannel>()));
+builder.Services.AddSingleton(sp => new Inventory.InventoryClient(sp.GetRequiredService<GrpcChannel>().Intercept(new ServiceKeyClientInterceptor(serviceKey))));
 builder.Services.AddSingleton<OrderStore>(); builder.Services.AddSingleton<OrderProcessor>(); builder.Services.AddHostedService<OrderRecovery>();
-var app = builder.Build(); app.Services.GetRequiredService<OrderStore>();
+var app = builder.Build(); app.Services.GetRequiredService<OrderStore>(); app.Services.GetRequiredService<AuthStore>();
 app.UseExceptionHandler();
 app.Use(async (ctx, next) =>
 {
     ctx.Response.Headers.XContentTypeOptions = "nosniff";
     ctx.Response.Headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'self'";
     ctx.Response.Headers.CacheControl = "no-store";
-    // The local demo has no account system. Reject cross-origin browser writes.
+    // Reject cross-origin browser writes as an additional defense alongside CSRF tokens.
     if (ctx.Request.Method is "POST" or "PATCH" && ctx.Request.Headers.TryGetValue("Origin", out var origin) && !string.Equals(origin, $"{ctx.Request.Scheme}://{ctx.Request.Host}", StringComparison.OrdinalIgnoreCase))
     {
         ctx.Response.StatusCode = 403; return;
@@ -34,12 +66,35 @@ app.Use(async (ctx, next) =>
     }
 });
 app.UseDefaultFiles(); app.UseStaticFiles();
-app.MapGet("/health", () => new { service = "Orders.Service", status = "alive", database = "orders.db" });
+app.UseAuthentication(); app.UseAuthorization();
+app.Use(async (ctx, next) => {
+    if (ctx.Request.Method is "POST" or "PATCH" or "PUT" or "DELETE") {
+        try { await ctx.RequestServices.GetRequiredService<IAntiforgery>().ValidateRequestAsync(ctx); }
+        catch (AntiforgeryValidationException) { await Results.Problem(statusCode: 400, title: "Phiên xác nhận không hợp lệ. Tải lại trang rồi thử lại.").ExecuteAsync(ctx); return; }
+    }
+    await next();
+});
+app.MapGet("/auth/csrf", (HttpContext ctx, IAntiforgery antiforgery) => Results.Ok(new { token = antiforgery.GetAndStoreTokens(ctx).RequestToken })).AllowAnonymous();
+app.MapPost("/auth/login", async (LoginInput input, HttpContext ctx, AuthStore store) => {
+    var username = input.Username?.Trim().ToLowerInvariant() ?? ""; var password = input.Password ?? "";
+    if (username.Length is < 1 or > 40 || password.Length is < 1 or > 128) return Results.Problem(statusCode: 401, title: "Sai tài khoản/mật khẩu hoặc tài khoản tạm khóa. Thử lại sau 5 phút nếu nhập sai nhiều lần.");
+    var user = store.Login(username, password);
+    if (user is null) return Results.Problem(statusCode: 401, title: "Sai tài khoản/mật khẩu hoặc tài khoản tạm khóa. Thử lại sau 5 phút nếu nhập sai nhiều lần.");
+    var oldSession = ctx.User.FindFirst("session")?.Value; if (oldSession is not null) store.Revoke(oldSession);
+    var session = store.CreateSession(user);
+    await ctx.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, AuthStore.Principal(user, session));
+    return Results.Ok(user);
+}).AllowAnonymous();
+app.MapGet("/auth/me", (HttpContext ctx) => Results.Ok(new { Id = ctx.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value, Username = ctx.User.Identity!.Name, Role = ctx.User.FindFirst(System.Security.Claims.ClaimTypes.Role)!.Value }));
+app.MapPost("/auth/logout", async (HttpContext ctx, AuthStore store) => {
+    store.Revoke(ctx.User.FindFirst("session")!.Value); await ctx.SignOutAsync(); return Results.Ok(new { signedOut = true });
+});
+app.MapGet("/health", () => new { service = "Orders.Service", status = "alive", database = "orders.db" }).AllowAnonymous();
 app.MapGet("/health/ready", async (Inventory.InventoryClient inventory, CancellationToken ct) =>
 {
     await inventory.PingAsync(new(), deadline: DateTime.UtcNow.AddSeconds(2), cancellationToken: ct);
     return Results.Ok(new { status = "ready", inventory = "connected via gRPC" });
-});
+}).AllowAnonymous();
 app.MapGet("/products", async (Inventory.InventoryClient inventory, CancellationToken ct) =>
 {
     var result = await inventory.ListProductsAsync(new(), deadline: DateTime.UtcNow.AddSeconds(3), cancellationToken: ct);
@@ -55,12 +110,16 @@ app.MapPost("/products", async (ProductInput input, Inventory.InventoryClient in
 {
     var product = await inventory.CreateProductAsync(new() { Sku = input.Sku ?? "", Name = input.Name ?? "", PriceVnd = input.PriceVnd, InitialStock = input.InitialStock }, deadline: DateTime.UtcNow.AddSeconds(3), cancellationToken: ct);
     return Results.Created("/products", ProductView(product));
-});
+}).RequireAuthorization("Catalog");
 app.MapPatch("/products/{id:guid}/stock", async (Guid id, AdjustmentInput input, Inventory.InventoryClient inventory, CancellationToken ct) =>
 {
     var product = await inventory.AdjustStockAsync(new() { ProductId = id.ToString(), Delta = input.Delta, ExpectedVersion = input.Version, Reason = input.Reason ?? "" }, deadline: DateTime.UtcNow.AddSeconds(3), cancellationToken: ct);
     return Results.Ok(ProductView(product));
-});
+}).RequireAuthorization("Stock");
+app.MapPatch("/products/{id:guid}", async (Guid id, EditProductInput input, Inventory.InventoryClient inventory, CancellationToken ct) => {
+    var product = await inventory.UpdateProductAsync(new() { ProductId = id.ToString(), Name = input.Name ?? "", PriceVnd = input.PriceVnd, IsActive = input.IsActive, ExpectedVersion = input.Version }, deadline: DateTime.UtcNow.AddSeconds(3), cancellationToken: ct);
+    return Results.Ok(ProductView(product));
+}).RequireAuthorization("Catalog");
 app.MapPost("/orders", async (CreateOrder input, HttpContext context, OrderStore store, OrderProcessor processor) =>
 {
     var customer = input.CustomerName?.Trim(); var key = context.Request.Headers["Idempotency-Key"].ToString();
@@ -71,13 +130,15 @@ app.MapPost("/orders", async (CreateOrder input, HttpContext context, OrderStore
     var items = input.Items.Select(i => new OrderItem(Guid.Parse(i.ProductId).ToString(), i.Quantity)).OrderBy(i => i.ProductId, StringComparer.Ordinal).ToList();
     if (items.Select(i => i.ProductId).Distinct().Count() != items.Count) return Results.Problem(statusCode: 400, title: "Không được lặp sản phẩm trong một đơn.");
     var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { customer, items }))));
+    // Scope idempotency to the authenticated staff account.
+    key = ctxUserId(context) + ":" + key;
     var result = store.Create(key, hash, customer, items);
     if (result.Conflict) return Results.Problem(statusCode: 409, title: "Idempotency-Key đã được dùng cho nội dung khác.");
     await processor.Process(result.Id, context.RequestAborted);
     var order = store.Get(result.Id)!;
     context.Response.Headers.Location = "/orders/" + order.Id;
     return Results.Json(order, statusCode: order.Status == "Pending" ? 202 : result.Created ? 201 : 200);
-});
+}).RequireAuthorization("Sales");
 app.MapGet("/orders/{id:guid}", (Guid id, OrderStore store) => store.Get(id.ToString()) is { } order ? Results.Ok(order) : Results.Problem(statusCode: 404, title: "Không tìm thấy đơn hàng."));
 app.MapGet("/orders/search", (string? q, string? status, int? page, int? pageSize, OrderStore store) =>
 {
@@ -89,6 +150,8 @@ app.MapGet("/orders/search", (string? q, string? status, int? page, int? pageSiz
 });
 app.MapGet("/orders", (OrderStore store) => Results.Ok(store.List()));
 app.Run();
-static object ProductView(Product p) => new { p.Id, p.Sku, p.Name, p.PriceVnd, p.Stock, p.Version };
+static object ProductView(Product p) => new { p.Id, p.Sku, p.Name, p.PriceVnd, p.Stock, p.Version, p.IsActive };
+static string ctxUserId(HttpContext ctx) => ctx.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value;
+public sealed record EditProductInput(string? Name, long PriceVnd, bool IsActive, long Version);
 public sealed record ProductInput(string? Sku, string? Name, long PriceVnd, int InitialStock);
 public sealed record AdjustmentInput(int Delta, long Version, string? Reason);
