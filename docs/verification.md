@@ -1,4 +1,16 @@
-# Kết quả kiểm chứng — 02/12/2026
+# Kết quả kiểm chứng — cập nhật 03/12/2026
+
+## Bản cập nhật 03/12
+
+- Build .NET: **0 warning, 0 error**; JavaScript kiểm tra cú pháp thành công.
+- `python3 scripts/test_integration.py`: **37/37 kiểm tra đạt**. Gồm 24 ca nền và 13 ca mới về tìm kiếm, bộ lọc, phân trang và lịch sử kho.
+- Tạo thêm 105 đơn trong môi trường test tạm: tìm được đầy đủ, hai trang kế tiếp không trùng ID, trang cuối đủ 5 dòng; tìm được đơn cũ ngoài giới hạn 100 của endpoint cũ.
+- Kiểm tra tiếng Việt hoa/thường, ký tự `%`, `_`, chuỗi giống SQL được xử lý literal; bộ lọc sai trả 400.
+- Kiểm chứng lịch sử gồm tồn ban đầu, trừ theo đơn và điều chỉnh thủ công đúng một lần; có mã đơn/lý do; đơn Rejected không thêm dòng trừ kho. Lịch sử được phân trang và kiểm tra tham số qua gRPC.
+- Trình duyệt: xem lịch sử DEMO-UI gồm +5, +2, -1, -2; mở đơn liên quan; tìm `DEMO SỐ LƯỢNG` với Accepted trả 1/2 đơn; chuyển Rejected trả 0; Xóa lọc trở lại 2 đơn. Không có console error/warning trong phiên này.
+- Chưa kiểm tra trên điện thoại thật; kiểm tra tải lớn và cài mới nằm trong lịch tiếp theo.
+
+## Bằng chứng bản nền ngày 02/12/2026
 
 ## Build
 

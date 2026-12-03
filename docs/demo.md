@@ -6,8 +6,9 @@
 4. Thêm 2 sản phẩm vào phiếu, nhập tên khách, bấm tạo đơn. Xem trạng thái Accepted và tổng tiền 20.000 VNĐ. Quay lại sản phẩm: tồn còn 5.
 5. Đặt 6 sản phẩm khi tồn chỉ còn 5. Xem Rejected, lý do không đủ hàng; tồn vẫn là 5.
 6. Tạo đơn nhiều dòng có một sản phẩm hết hàng. Xác nhận không sản phẩm nào bị trừ.
-7. Mở chi tiết đơn, giải thích trạng thái và giá được chốt tại thời điểm xử lý.
-8. Chạy `python3 scripts/test_integration.py` để trình bày kiểm chứng đồng thời, retry và khởi động lại. Script dùng dữ liệu tạm độc lập, không thay đổi kho demo.
+7. Mở chi tiết đơn, giải thích trạng thái và giá được chốt tại thời điểm xử lý. Trong danh sách đơn, tìm tên khách/mã đơn, lọc Accepted/Rejected rồi xóa lọc.
+8. Tại sản phẩm, bấm Lịch sử: đối chiếu tồn ban đầu, nhập thêm và trừ theo đơn. Bấm mã đơn trên dòng trừ kho để mở chi tiết.
+9. Chạy `python3 scripts/test_integration.py` để trình bày kiểm chứng đồng thời, retry và khởi động lại. Script dùng dữ liệu tạm độc lập, không thay đổi kho demo.
 
 ## Các điểm cần hiểu khi bảo vệ
 

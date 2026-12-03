@@ -39,3 +39,9 @@ Không có transaction phân tán chung cho hai DB. Độ nhất quán là event
 ## Ranh giới bản đầu
 
 Hai tiến trình chạy localhost; gRPC HTTP/2 không TLS chỉ dành cho demo local. Chưa có đăng nhập/quyền quản trị/HTTPS triển khai công khai. Không đưa database hoặc dữ liệu cá nhân lên GitHub. Nếu triển khai online phải hoàn thiện xác thực, TLS, backup và vận hành trước.
+
+## Tra cứu và lịch sử (03/12/2026)
+
+`GET /orders/search` đọc Order DB, áp dụng từ khóa và trạng thái trước khi đếm/phân trang. Tìm kiếm literal có Unicode case-insensitive; tham số SQL không được ghép từ nội dung người dùng. Sắp xếp CreatedAt DESC, Id DESC để thứ tự xác định cả khi trùng thời gian. Total và items dùng cùng read transaction. Đây là offset pagination, không giữ snapshot xuyên nhiều request.
+
+`GET /products/{id}/movements` gọi gRPC `ListStockMovements`. Inventory xác nhận sản phẩm tồn tại, đếm và phân trang StockMovements trong read transaction. Order Service chỉ chuyển dữ liệu trả về, không truy cập Inventory DB. Lịch sử gồm số lượng thay đổi, lý do, thời gian và OrderId nếu biến động đến từ đơn được chấp nhận. Đơn bị từ chối không tạo biến động trừ kho.

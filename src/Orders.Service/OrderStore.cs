@@ -9,6 +9,7 @@ public sealed record OrderView(string Id, string CustomerName, string Status, st
 {
     public long TotalVnd => Status == "Accepted" ? Lines.Sum(i => i.PriceVnd * i.Quantity) : 0;
 }
+public sealed record OrderPage(List<OrderView> Items, long Total, long TotalAll, int Page, int PageSize);
 public sealed class OrderStore
 {
     private readonly string connectionString;
@@ -27,7 +28,7 @@ public sealed class OrderStore
         PRAGMA user_version=1;
         """); command.ExecuteNonQuery();
     }
-    private SqliteConnection Open() { var db = new SqliteConnection(connectionString); db.Open(); return db; }
+    private SqliteConnection Open() { var db = new SqliteConnection(connectionString); db.Open(); db.CreateFunction("contains_text", (string text, string query) => text.Contains(query, StringComparison.OrdinalIgnoreCase)); return db; }
     private static SqliteCommand Command(SqliteConnection db, string sql, params (string, object)[] args) { var command = db.CreateCommand(); command.CommandText = sql; foreach (var (k, v) in args) command.Parameters.AddWithValue(k, v); return command; }
     private const string Columns = "Id,CustomerName,Status,Reason,ItemsJson,ResultJson,Attempts,CreatedAt,UpdatedAt";
     private static OrderView Read(SqliteDataReader r) => new(r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3), JsonSerializer.Deserialize<List<OrderItem>>(r.GetString(4))!, JsonSerializer.Deserialize<List<OrderLineView>>(r.GetString(5))!, r.GetInt32(6), r.GetInt64(7), r.GetInt64(8));
@@ -41,6 +42,24 @@ public sealed class OrderStore
     }
     public OrderView? Get(string id) { using var db = Open(); using var command = Command(db, $"SELECT {Columns} FROM Orders WHERE Id=$id", ("$id", id)); using var r = command.ExecuteReader(); return r.Read() ? Read(r) : null; }
     public List<OrderView> List() { using var db = Open(); using var command = Command(db, $"SELECT {Columns} FROM Orders ORDER BY CreatedAt DESC,Id DESC LIMIT 100"); using var r = command.ExecuteReader(); var rows = new List<OrderView>(); while (r.Read()) rows.Add(Read(r)); return rows; }
+    public OrderPage Search(string query, string status, int page, int pageSize)
+    {
+        using var db = Open();
+        using var tx = db.BeginTransaction(deferred: true);
+        const string filter = "WHERE ($status='' OR Status=$status) AND ($query='' OR contains_text(CustomerName,$query) OR contains_text(Id,$query))";
+        using var count = Command(db, $"SELECT COUNT(*) FROM Orders {filter}", ("$status", status), ("$query", query));
+        count.Transaction = tx;
+        var total = (long)count.ExecuteScalar()!;
+        using var all = Command(db, "SELECT COUNT(*) FROM Orders"); all.Transaction = tx;
+        var totalAll = (long)all.ExecuteScalar()!;
+        using var command = Command(db, $"SELECT {Columns} FROM Orders {filter} ORDER BY CreatedAt DESC,Id DESC LIMIT $limit OFFSET $offset",
+            ("$status", status), ("$query", query), ("$limit", pageSize), ("$offset", (long)(page - 1) * pageSize));
+        command.Transaction = tx;
+        using var reader = command.ExecuteReader();
+        var items = new List<OrderView>();
+        while (reader.Read()) items.Add(Read(reader));
+        return new(items, total, totalAll, page, pageSize);
+    }
     public List<string> Pending() { using var db = Open(); using var command = Command(db, "SELECT Id FROM Orders WHERE Status='Pending' AND NextAttemptAt <= $now ORDER BY NextAttemptAt,CreatedAt LIMIT 10", ("$now", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())); using var r = command.ExecuteReader(); var ids = new List<string>(); while (r.Read()) ids.Add(r.GetString(0)); return ids; }
     public void Complete(string id, bool accepted, string reason, List<OrderLineView> lines)
     {

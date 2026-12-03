@@ -52,6 +52,27 @@ public sealed class InventoryStore
         using var db = Open(); using var command = Command(db, null, "SELECT Id,Sku,Name,PriceVnd,Stock,Version FROM Products ORDER BY Sku");
         using var reader = command.ExecuteReader(); var result = new ProductList(); while (reader.Read()) result.Products.Add(Read(reader)); return result;
     }
+    public MovementPage Movements(MovementQuery query)
+    {
+        if (!Guid.TryParse(query.ProductId, out var productId) || query.Page is < 1 or > 1000000 || query.PageSize is < 1 or > 100)
+            throw Error(StatusCode.InvalidArgument, "Trang phải từ 1–1000000, kích thước trang từ 1–100.");
+        using var db = Open();
+        // A read transaction gives count and rows the same database snapshot.
+        using var tx = db.BeginTransaction(deferred: true);
+        var id = productId.ToString();
+        if (Find(db, tx, id) is null) throw Error(StatusCode.NotFound, "Không tìm thấy sản phẩm.");
+        using var count = Command(db, tx, "SELECT COUNT(*) FROM StockMovements WHERE ProductId=$id", ("$id", id));
+        var result = new MovementPage { Total = (long)count.ExecuteScalar()!, Page = query.Page, PageSize = query.PageSize };
+        using var rows = Command(db, tx,
+            "SELECT Id,Delta,OrderId,Reason,CreatedAt FROM StockMovements WHERE ProductId=$id ORDER BY CreatedAt DESC,Id DESC LIMIT $limit OFFSET $offset",
+            ("$id", id), ("$limit", query.PageSize), ("$offset", (long)(query.Page - 1) * query.PageSize));
+        using var reader = rows.ExecuteReader();
+        while (reader.Read()) result.Items.Add(new StockMovement {
+            Id = reader.GetString(0), Delta = reader.GetInt32(1), OrderId = reader.IsDBNull(2) ? "" : reader.GetString(2),
+            Reason = reader.GetString(3), CreatedAt = reader.GetInt64(4)
+        });
+        return result;
+    }
     public Product Create(NewProduct request)
     {
         var sku = request.Sku.Trim().ToUpperInvariant(); var name = request.Name.Trim();

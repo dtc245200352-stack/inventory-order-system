@@ -4,6 +4,7 @@ import concurrent.futures, json, os, socket, sqlite3, subprocess, tempfile, time
 from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
 ROOT=Path(__file__).resolve().parents[1]
 checks=0
 
@@ -129,6 +130,33 @@ with tempfile.TemporaryDirectory(prefix='stockflow-test-') as temp:
         with sqlite3.connect(orders_db) as db:order_tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         check(receipts==1 and movements==1,'Recovered order has exactly one inventory receipt and one stock movement')
         check('Orders' not in inventory_tables and 'Products' not in order_tables and 'Orders' in order_tables and 'Products' in inventory_tables,'Order DB and Inventory DB physically separate with no shared business tables')
+        # Search must query the database, not just filter the original last-100 response.
+        customer='Nhóm tra cứu %_Ánh'
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            extra=list(pool.map(lambda _:order([(q['id'],1)],customer=customer),range(105)))
+        extra_ids={r[1]['id'] for r in extra}
+        for id in extra_ids:terminal(id)
+        def search(**values):return request('/orders/search?'+urlencode(values))
+        status,page1=search(q='nhóm TRA CỨU %_ánh',status='Rejected',page=1,pageSize=10)
+        page2=search(q=customer,status='Rejected',page=2,pageSize=10)[1]
+        check(status==200 and page1['total']==105 and len(page1['items'])==10,'Unicode case-insensitive literal search finds all 105 matching orders, including beyond legacy 100 limit')
+        check(not({o['id'] for o in page1['items']}&{o['id'] for o in page2['items']}),'Adjacent order pages have no duplicates with deterministic ordering')
+        last=search(q=customer,page=11,pageSize=10)[1]
+        check(len(last['items'])==5 and last['total']==105 and last['totalAll']>105,'Last page and filtered versus overall totals are correct')
+        check(search(q=customer,status='Accepted')[1]['total']==0,'Customer and status filters combine correctly')
+        by_id=search(q=accepted['id'])[1]
+        check(by_id['total']==1 and by_id['items'][0]['id']==accepted['id'],'Search can retrieve an older order by full ID')
+        check(search(q="' OR 1=1 --")[1]['total']==0 and search(q='%_')[1]['total']==105,'Search treats SQL-like and wildcard text literally')
+        check(search(q=customer,page=999)[1]['items']==[],'Out-of-range page returns empty items while preserving total')
+        check(all(search(**v)[0]==400 for v in [{'page':0},{'page':-1},{'pageSize':101},{'status':'Deleted'},{'q':'x'*101}]),'Invalid order filters and page bounds return 400')
+        history_path='/products/'+p['id']+'/movements'
+        status,history=request(history_path)
+        check(status==200 and history['total']==3 and sorted(m['delta'] for m in history['items'])==[-3,5,10],'Inventory history exposes initial stock, deduction and manual adjustment exactly once')
+        check(any(m['orderId']==accepted['id'] and m['delta']==-3 for m in history['items']) and any(m['reason']=='Nhập bổ sung' for m in history['items']),'Stock history preserves order reference and manual adjustment reason')
+        h1=request(history_path+'?page=1&pageSize=1')[1];h2=request(history_path+'?page=2&pageSize=1')[1]
+        check(h1['total']==3 and len(h1['items'])==1 and h1['items'][0]['id']!=h2['items'][0]['id'],'Stock history pagination returns distinct rows and full total')
+        check(request('/products/'+q['id']+'/movements')[1]['total']==1,'Rejected orders do not create stock movements')
+        check(request('/products/'+str(uuid.uuid4())+'/movements')[0]==404 and request(history_path+'?page=0')[0]==400 and request(history_path+'?pageSize=101')[0]==400,'Inventory validates history product ID and paging through gRPC')
         print(f'\nALL {checks} INTEGRATION CHECKS PASSED',flush=True)
     except Exception:
         for path in data.glob('*.log'):

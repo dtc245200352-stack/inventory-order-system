@@ -45,6 +45,12 @@ app.MapGet("/products", async (Inventory.InventoryClient inventory, Cancellation
     var result = await inventory.ListProductsAsync(new(), deadline: DateTime.UtcNow.AddSeconds(3), cancellationToken: ct);
     return Results.Ok(result.Products.Select(ProductView));
 });
+app.MapGet("/products/{id:guid}/movements", async (Guid id, int? page, int? pageSize, Inventory.InventoryClient inventory, CancellationToken ct) =>
+{
+    var result = await inventory.ListStockMovementsAsync(new() { ProductId = id.ToString(), Page = page ?? 1, PageSize = pageSize ?? 10 },
+        deadline: DateTime.UtcNow.AddSeconds(3), cancellationToken: ct);
+    return Results.Ok(new { Items = result.Items.Select(m => new { m.Id, m.Delta, m.OrderId, m.Reason, m.CreatedAt }), result.Total, result.Page, result.PageSize });
+});
 app.MapPost("/products", async (ProductInput input, Inventory.InventoryClient inventory, CancellationToken ct) =>
 {
     var product = await inventory.CreateProductAsync(new() { Sku = input.Sku ?? "", Name = input.Name ?? "", PriceVnd = input.PriceVnd, InitialStock = input.InitialStock }, deadline: DateTime.UtcNow.AddSeconds(3), cancellationToken: ct);
@@ -73,6 +79,14 @@ app.MapPost("/orders", async (CreateOrder input, HttpContext context, OrderStore
     return Results.Json(order, statusCode: order.Status == "Pending" ? 202 : result.Created ? 201 : 200);
 });
 app.MapGet("/orders/{id:guid}", (Guid id, OrderStore store) => store.Get(id.ToString()) is { } order ? Results.Ok(order) : Results.Problem(statusCode: 404, title: "Không tìm thấy đơn hàng."));
+app.MapGet("/orders/search", (string? q, string? status, int? page, int? pageSize, OrderStore store) =>
+{
+    var query = q?.Trim() ?? ""; var state = status?.Trim() ?? "";
+    var number = page ?? 1; var size = pageSize ?? 10;
+    if (query.Length > 100 || state is not ("" or "Pending" or "Accepted" or "Rejected") || number is < 1 or > 1000000 || size is < 1 or > 100)
+        return Results.Problem(statusCode: 400, title: "Bộ lọc không hợp lệ. Từ khóa tối đa 100 ký tự; trang 1–1000000, kích thước 1–100.");
+    return Results.Ok(store.Search(query, state, number, size));
+});
 app.MapGet("/orders", (OrderStore store) => Results.Ok(store.List()));
 app.Run();
 static object ProductView(Product p) => new { p.Id, p.Sku, p.Name, p.PriceVnd, p.Stock, p.Version };
